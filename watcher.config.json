@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "tracker": "Yoruxyv/ocr-translation-watcher",
   "upstream": {
     "repo": "alibaba/open-code-review",
     "branch": "main"

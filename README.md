@@ -43,7 +43,7 @@ Edit [watcher.config.json](watcher.config.json), or pass `--config FILE`. Use a 
 | --- | --- |
 | `upstream.repo`, `upstream.branch` | Public GitHub repository and watched branch. |
 | `baseline` | Full commit SHA serving as the reviewed source snapshot. |
-| `tracker` | GitHub repository containing this watcher and its issues. Required for apply mode. |
+| `tracker` | Optional GitHub repository pin. Hosted runs default to the repository running the workflow. |
 | `locales[].id`, `regional` | Canonical issue ID and optional regional filename or runtime override, such as `pt` and `pt-BR`. |
 | `locales[].surfaces` | Enabled OCR surface names or custom source/target mappings. |
 | `locales[].exclude` | Optional Node glob patterns against source or target repository paths, using forward slashes. |
@@ -62,12 +62,12 @@ Keep the baseline SHA in versioned configuration. This makes reruns reproducible
 
 ## Deploy on GitHub
 
-This repository is already configured to track Indonesian translation gaps. Local clones run in preview mode by default. To enable issue writes from a fork or another copy, set the tracker to your own GitHub repository and opt in there.
+1. Fork the watcher and edit `locales` in [watcher.config.json](watcher.config.json) on your fork's default branch. Use the [coverage configuration](examples/coverage.config.json) to find the locale ID and shipped surfaces for your language.
+2. Enable **Issues** in your fork's settings and enable workflows from its **Actions** tab. The watcher uses the fork itself as its tracker. Leave `tracker` and `WATCHER_APPLY` unset for the default behavior. The watched upstream is blocked as an issue destination. [Actions on forks](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories)
+3. Run **Translation watcher → Run workflow** on the fork's default branch, or let the daily schedule run it. Hosted runs reconcile one issue per language by default. Select the `dry_run` input to preview a manual run or set `WATCHER_APPLY=false` to keep scheduled runs in preview mode. Each run saves a `translation-report` artifact.
+4. Keep the reserved `ocr-translation-watcher:<locale>` label and machine markers on each issue. Retire an obsolete locale's issue before removing the locale from configuration.
 
-1. After authorizing deployment, place the project in a dedicated GitHub repository with Issues enabled. Set the `tracker` field to that repository's `owner/repo`. The configuration and API client reject the upstream as the destination.
-2. Keep [watch.yml](.github/workflows/watch.yml) on the tracker's default branch. Set the desired schedule there. Run **Translation watcher → Run workflow** from that branch and inspect the `translation-report` artifact. Without the apply variable, this is a preview.
-3. When ready for issue writes, set the repository Actions variable `WATCHER_APPLY` to `true`, then dispatch again. The workflow uses its built-in token with `contents: read` for checkout and `issues: write` for issue lifecycle and creation reservations. CI and the preview job use read-only repository access. No personal token is required. [GitHub workflow permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
-4. Keep the reserved `ocr-translation-watcher:<locale>` label and machine markers on each issue. Set `WATCHER_APPLY` to `false` to return to preview mode. Retire an obsolete locale's issue explicitly before removing that locale from configuration.
+The workflow uses its built-in token with `contents: read` for checkout and `issues: write` for reconciliation and creation reservations. CI and preview use read-only repository access. [GitHub workflow permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
 
 ### Issue lifecycle and recovery
 

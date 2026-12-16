@@ -65,6 +65,24 @@ function customSurface(input: unknown): Surface {
   return { kind: 'dictionary', spec: pair };
 }
 
+export function resolveActionsTracker(config: Config, env: NodeJS.ProcessEnv): string {
+  const repository = env.GITHUB_REPOSITORY?.toLowerCase();
+  const ref = env.GITHUB_REF ?? '';
+  const workflow = env.GITHUB_WORKFLOW_REF ?? '';
+  const workflowPath = repository + '/.github/workflows/watch.yml@';
+  if (!repository || !repoPattern.test(repository) || env.GITHUB_ACTIONS !== 'true'
+    || (env.GITHUB_EVENT_NAME !== 'schedule' && env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
+    || !ref.startsWith('refs/heads/') || workflow.slice(workflowPath.length) !== ref
+    || workflow.slice(0, workflowPath.length).toLowerCase() !== workflowPath) {
+    throw new Error('Apply requires a scheduled or manually dispatched watcher workflow');
+  }
+  if (repository === config.upstream.repo) throw new Error('Tracker repository must differ from upstream');
+  if (config.tracker && repository !== config.tracker) {
+    throw new Error('Configured tracker must match the repository running the watcher');
+  }
+  return repository;
+}
+
 export async function readConfig(path: string): Promise<Config> {
   let raw: unknown;
   try { raw = JSON.parse(await readFile(path, 'utf8')); }
