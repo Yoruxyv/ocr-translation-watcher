@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readConfig } from './config.js';
+import { readConfig, resolveActionsTracker } from './config.js';
 import { GitHubTracker, reconcile, renderIssue } from './issues.js';
 import { scan } from './scan.js';
 
@@ -37,15 +37,8 @@ async function main(): Promise<void> {
   const config = await readConfig(values.config);
   let tracker: GitHubTracker | undefined;
   if (values.apply) {
-    const repository = process.env.GITHUB_REPOSITORY?.toLowerCase();
-    const event = process.env.GITHUB_EVENT_NAME;
-    const workflow = process.env.GITHUB_WORKFLOW_REF ?? '';
-    if (!config.tracker || repository !== config.tracker || process.env.GITHUB_ACTIONS !== 'true'
-      || !['schedule', 'workflow_dispatch'].includes(event ?? '')
-      || !workflow.toLowerCase().startsWith(config.tracker + '/.github/workflows/watch.yml@refs/heads/')) {
-      throw new Error('Apply requires the configured tracker repository and its scheduled watcher workflow');
-    }
-    tracker = new GitHubTracker(config.tracker, config.upstream.repo, process.env.GH_TOKEN ?? '');
+    const repository = resolveActionsTracker(config, process.env);
+    tracker = new GitHubTracker(repository, config.upstream.repo, process.env.GH_TOKEN ?? '');
   }
   const reports = await scan(config, values['local-upstream']
     ? { path: values['local-upstream'], ref: values['local-ref'] }

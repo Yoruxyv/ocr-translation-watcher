@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview findings without writing issues
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,7 +18,7 @@ concurrency:
 
 jobs:
   preview:
-    if: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && vars.WATCHER_APPLY != 'true' }}
+    if: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && (inputs.dry_run == true || (vars.WATCHER_APPLY != '' && vars.WATCHER_APPLY != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,7 +29,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts
-      - run: npm run build
       - run: npm run scan -- --dry-run --report-dir reports
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
@@ -34,7 +38,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
   reconcile:
-    if: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && vars.WATCHER_APPLY == 'true' }}
+    if: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && inputs.dry_run != true && (vars.WATCHER_APPLY == '' || vars.WATCHER_APPLY == 'true') }}
     permissions:
       contents: read
       issues: write
@@ -48,7 +52,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts
-      - run: npm run build
       - name: Reconcile tracking issues
         env:
           GH_TOKEN: ${{ github.token }}

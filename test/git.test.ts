@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import test from 'node:test';
+import { resolveActionsTracker } from '../src/config.js';
 import { verifyRemoteBaseline } from '../src/git.js';
 import { scan } from '../src/scan.js';
 import { baseline, configFor, currentFiles, sha, sourceJson } from './fixtures.js';
@@ -63,7 +64,7 @@ test('reads immutable real Git snapshots, rejects missing Git refs and leaves di
   const output = execFileSync(process.execPath, [...command, '--json', '--local-upstream', path], { encoding: 'utf8' });
   assert.equal(JSON.parse(output)[0].findings.length, 4);
   assert.throws(() => execFileSync(process.execPath, [...command, '--apply'], { stdio: ['ignore', 'pipe', 'pipe'] }),
-    /Apply requires the configured tracker repository/);
+    /Apply requires a scheduled or manually dispatched watcher workflow/);
 });
 
 test('remote baseline verification uses a credential-free GET and fails closed', async () => {
@@ -87,6 +88,26 @@ test('remote baseline verification uses a credential-free GET and fails closed',
     new Response('invalid JSON')), /ancestry could not be established/);
 });
 
+test('the hosted tracker defaults to the workflow repository and respects explicit pins', () => {
+  const config = configFor();
+  const fork = 'translator/watcher';
+  const env = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_REPOSITORY: 'Translator/watcher',
+    GITHUB_EVENT_NAME: 'schedule',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_WORKFLOW_REF: 'Translator/watcher/.github/workflows/watch.yml@refs/heads/main',
+  };
+  const automatic = { ...config, tracker: undefined };
+  assert.equal(resolveActionsTracker(automatic, env), fork);
+  assert.equal(resolveActionsTracker({ ...config, tracker: fork }, env), fork);
+  assert.throws(() => resolveActionsTracker(config, env), /Configured tracker must match/);
+  assert.throws(() => resolveActionsTracker(automatic, { ...env, GITHUB_EVENT_NAME: 'pull_request_target' }),
+    /Apply requires/);
+  assert.throws(() => resolveActionsTracker(automatic, { ...env, GITHUB_REF: 'refs/heads/other' }),
+    /Apply requires/);
+});
+
 test('the shipped configuration refuses apply even in an Alibaba workflow context', () => {
   const upstream = 'alibaba/open-code-review';
   assert.throws(() => execFileSync(process.execPath, [resolve('dist/src/cli.js'), '--apply'], {
@@ -96,8 +117,9 @@ test('the shipped configuration refuses apply even in an Alibaba workflow contex
       GITHUB_ACTIONS: 'true',
       GITHUB_REPOSITORY: upstream,
       GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_REF: 'refs/heads/main',
       GITHUB_WORKFLOW_REF: upstream + '/.github/workflows/watch.yml@refs/heads/main',
       GH_TOKEN: 'fixture-token',
     },
-  }), /Apply requires the configured tracker repository/);
+  }), /Tracker repository must differ from upstream/);
 });

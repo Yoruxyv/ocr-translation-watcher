@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test dist/test/*.test.js",
-    "scan": "node dist/src/cli.js"
+    "scan": "npm run --silent build && node dist/src/cli.js"
   },
   "dependencies": {
     "markdown-it": "14.3.4",
