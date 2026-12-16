@@ -18,11 +18,12 @@ The watcher clears this item after the translation appears on the watched branch
 
 ## Quick start
 
-Install Node.js 24 or newer and Git. Run these commands from the project directory.
+Install Node.js 24 or newer and Git. Clone the project and run the Indonesian preview with the default configuration.
 
 ```sh
+git clone https://github.com/Yoruxyv/ocr-translation-watcher.git
+cd ocr-translation-watcher
 npm ci --ignore-scripts
-npm run build
 npm run scan -- --dry-run
 ```
 
@@ -60,6 +61,8 @@ Keep the baseline SHA in versioned configuration. This makes reruns reproducible
 - **New articles** are listed in the JSON since the baseline. An issue receives a new-article task if the corresponding localized article is missing. A complete localized copy clears that task automatically.
 
 ## Deploy on GitHub
+
+This repository is already configured to track Indonesian translation gaps. Local clones run in preview mode by default. To enable issue writes from a fork or another copy, set the tracker to your own GitHub repository and opt in there.
 
 1. After authorizing deployment, place the project in a dedicated GitHub repository with Issues enabled. Set the `tracker` field to that repository's `owner/repo`. The configuration and API client reject the upstream as the destination.
 2. Keep [watch.yml](.github/workflows/watch.yml) on the tracker's default branch. Set the desired schedule there. Run **Translation watcher → Run workflow** from that branch and inspect the `translation-report` artifact. Without the apply variable, this is a preview.
