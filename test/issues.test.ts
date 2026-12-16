@@ -4,7 +4,7 @@ import { GitHubTracker, reconcile, renderIssue } from '../src/issues.js';
 import type { Issue, Report, Tracker } from '../src/issues.js';
 import { finding } from '../src/model.js';
 import { scan } from '../src/scan.js';
-import { baseline, current, configFor, sha, snapshot } from './fixtures.js';
+import { baseline, current, currentFiles, configFor, sha, snapshot } from './fixtures.js';
 
 class MemoryTracker implements Tracker {
   issue?: Issue;
@@ -65,6 +65,63 @@ test('one persistent issue is created, updated, trimmed, closed and reopened wit
   assert.equal(await reconcile(tracker, remaining), 'reopened');
   assert.equal(tracker.issue!.number, 17);
   assert.deepEqual(tracker.events, ['reserve', 'create', 'edit', 'edit', 'closed', 'open']);
+});
+
+test('issue tables count each affected resource once and preserve finding details', async () => {
+  const head = snapshot('3', { ...currentFiles, 'docs/id/start.md': '# Mulai' });
+  const config = configFor();
+  const [data] = await scan(config, undefined, async () => ({ base: baseline, head }));
+  const rendered = renderIssue(data!);
+  assert.match(rendered.body, /\| <code>articles<\/code> \| 1 \| 2 \| 11 \|/);
+  assert.match(rendered.body, /\| <code>strings<\/code> \| 3 \| 1 \| 4 \|/);
+  assert.match(rendered.body, /\| \*\*Total\*\* \| \*\*4\*\* \| \*\*3\*\* \| \*\*15\*\* \|/);
+  assert.match(rendered.body, /### articles\n\n\| Status \| Finding \| Source \| Target \|/);
+  assert.match(rendered.body, /\| Confirmed \| Translate the new article <code>new\.md<\/code>/);
+  assert.match(rendered.body, /docs\/en\/new\.md\?plain=1#L1/);
+  assert.match(rendered.body, /\| <code>docs\/id\/new\.md<\/code> \|/);
+  assert.match(rendered.body, /\[Previous\]\(https:\/\/github\.com\/alibaba\/open-code-review\/blob\//);
+  const review = data!.findings.find(item => item.kind === 'source-string-changed')!;
+  assert.ok(rendered.body.includes('Fingerprint <code>' + review.fingerprint + '</code>'));
+  assert.ok(rendered.body.includes('After {name}'));
+
+  config.locales[0]!.acknowledged.add(review.fingerprint);
+  const [acknowledged] = await scan(config, undefined, async () => ({ base: baseline, head }));
+  const acknowledgedBody = renderIssue(acknowledged!).body;
+  assert.ok(!acknowledgedBody.includes(review.fingerprint));
+  assert.match(acknowledgedBody, /\| <code>strings<\/code> \| 3 \| 0 \| 4 \|/);
+});
+
+test('legacy issues migrate once without changing their identity or state', async () => {
+  const data = await report();
+  const rendered = renderIssue(data);
+  for (const state of ['open', 'closed'] as const) {
+    const tracker = new MemoryTracker();
+    tracker.issue = {
+      number: 17, state, pullRequest: false, labels: ['ocr-translation-watcher:id'],
+      body: '<!-- ocr-translation-watcher:v1:id -->\r\n<!-- findings:' + rendered.digest + ' -->\r\n\r\nOld checklist',
+    };
+    assert.equal(await reconcile(tracker, data), 'updated');
+    assert.equal(tracker.issue.number, 17);
+    assert.equal(tracker.issue.state, state);
+    assert.match(tracker.issue.body!, /<!-- layout:v2:[a-f0-9]{64} -->/);
+    assert.equal(await reconcile(tracker, data), 'unchanged');
+    assert.deepEqual(tracker.events, ['edit']);
+  }
+});
+
+test('source word changes refresh the table without changing the finding set or issue state', async () => {
+  const tracker = new MemoryTracker();
+  const first = await report();
+  assert.equal(await reconcile(tracker, first), 'created');
+  tracker.issue!.state = 'closed';
+  const head = snapshot('3', { ...currentFiles, 'docs/en/new.md': '# New page\n\nMore English words here.' });
+  const [second] = await scan(configFor(), undefined, async () => ({ base: baseline, head }));
+  assert.equal(renderIssue(first).digest, renderIssue(second!).digest);
+  assert.equal(await reconcile(tracker, second!), 'updated');
+  assert.equal(tracker.issue!.state, 'closed');
+  assert.match(tracker.issue!.body!, /\| <code>articles<\/code> \| 1 \| 1 \| 13 \|/);
+  assert.equal(await reconcile(tracker, second!), 'unchanged');
+  assert.deepEqual(tracker.events, ['reserve', 'create', 'edit']);
 });
 
 test('manual closure is respected until the findings materially change', async () => {
@@ -195,7 +252,7 @@ test('issue body caps GitHub payloads and escapes source-controlled text', async
   assert.match(output.body, /additional finding/);
   assert.match(output.body, /file%20%281%29\.md\?plain=1#L1/);
   assert.doesNotMatch(output.body, /@someone|\[bait\]|<!-- findings:bad/);
-  assert.match(output.body, /1000 item\(s\) for human review/);
+  assert.match(output.body, /\| \*\*Total\*\* \| \*\*0\*\* \| \*\*1,000\*\* \| \*\*0\*\* \|/);
 });
 
 test('a successful issue POST must retain its ownership label', async () => {

@@ -5,24 +5,51 @@ import type { Entry } from './model.js';
 const markdown = new MarkdownIt({ html: true });
 const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
 
+const words = new Intl.Segmenter('en', { granularity: 'word' });
+
+export function countWords(text: string): number {
+  let count = 0;
+  for (const segment of words.segment(text)) {
+    if (segment.isWordLike) count++;
+  }
+  return count;
+}
+
+function frontMatterEnd(content: readonly string[]): number {
+  if (content[0]?.trim() !== '---') return 0;
+  const end = content.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
+  if (end < 1) return 0;
+  // Require a YAML field so a Markdown thematic break is not mistaken for metadata.
+  const firstField = content.slice(1, end).find(line => line.trim() && !line.trimStart().startsWith('#'));
+  return firstField && /^[\w-]+:(?:\s|$)/.test(firstField) ? end + 1 : 0;
+}
+
+export function countMarkdownWords(raw: string): number {
+  const content = lines(raw.replace(/^\uFEFF/, ''));
+  const tokens = markdown.parse(content.slice(frontMatterEnd(content)).join('\n'), {});
+  const prose = tokens.filter(token => token.type === 'inline').map(token =>
+    (token.children ?? []).map(child => {
+      if (child.type === 'text' || child.type === 'image') return child.content;
+      if (['softbreak', 'hardbreak', 'code_inline', 'html_inline'].includes(child.type)) return ' ';
+      return '';
+    }).join(''),
+  ).join('\n');
+  return countWords(prose);
+}
+
 export function readMarkdown(path: string, raw: string) {
   const content = lines(raw.replace(/^\uFEFF/, ''));
   const sections = new Map<string, Entry>();
   const structure = new Map<string, number>();
-  let offset = 0;
+  const offset = frontMatterEnd(content);
   const count = (key: string) => structure.set(key, (structure.get(key) ?? 0) + 1);
-  if (content[0]?.trim() === '---') {
-    const end = content.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
-    // An initial thematic break is valid Markdown. Treat only field-shaped headers as metadata.
-    if (end > 0 && /^[\w-]+:\s+/.test(content[1] ?? '')) {
-      const fields = content.slice(1, end);
-      for (const field of fields) {
-        const name = /^([\w-]+):/.exec(field)?.[1];
-        if (name) count('front matter field ' + name);
-      }
-      sections.set('Front matter', { path, line: 1, value: fields.join('\n') });
-      offset = end + 1;
+  if (offset) {
+    const fields = content.slice(1, offset - 1);
+    for (const field of fields) {
+      const name = /^([\w-]+):/.exec(field)?.[1];
+      if (name) count('front matter field ' + name);
     }
+    sections.set('Front matter', { path, line: 1, value: fields.join('\n') });
   }
 
   const headings: { level: number; title: string }[] = [];

@@ -39,6 +39,8 @@ export type Finding = {
   before?: Entry;
   after?: Entry;
   detail?: string;
+  sourceDocument?: string;
+  sourceWords?: number;
   fingerprint: string;
 };
 
