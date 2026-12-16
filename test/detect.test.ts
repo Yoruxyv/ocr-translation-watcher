@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseConfig } from '../src/config.js';
 import { addedArticles, detect } from '../src/detect.js';
-import { readMarkdown } from '../src/markdown.js';
+import { countMarkdownWords, readMarkdown } from '../src/markdown.js';
 import { ocrSurface, ocrSurfaces } from '../src/ocr.js';
 import { parseDictionary } from '../src/parsers.js';
 import { baseline, current, currentFiles, configFor, snapshot, sourceJson, targetJson } from './fixtures.js';
@@ -64,6 +64,19 @@ test('missing keys are detected even when the source literal is intentionally em
   const data = snapshot('1', { [sourceJson]: '{"empty":""}', [targetJson]: '{}' });
   const items = detect(data, data, [surfaces[0]!], [], new Set());
   assert.deepEqual(items.map(item => [item.kind, item.subject]), [['missing-key', 'empty']]);
+});
+
+test('source word counts skip frontmatter and fenced code', () => {
+  const text = [
+    '---', '# Metadata comment', 'title: Hidden title', 'tags:', '  - hidden tag', '---',
+    '# First heading', '', 'Alpha [visible words](https://example.com/hidden) `ignored inline`.',
+    'First line', 'second line.', '',
+    '~~~text', 'hidden code goes here', '~~~', '',
+    '```sh', 'hidden shell example', '```', '',
+    '    hidden indented code', '', 'Closing words.',
+  ].join('\n');
+  assert.equal(countMarkdownWords(text), 11);
+  assert.equal(countMarkdownWords('---\n\nKeep these words.\n\n---\n'), 3);
 });
 
 test('Markdown notices structural losses without treating fenced code or translated headings as sections', () => {

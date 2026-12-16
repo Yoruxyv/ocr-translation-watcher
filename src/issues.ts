@@ -112,7 +112,7 @@ const tasks: Record<FindingKind, string> = {
   'placeholder-mismatch': 'Match the source placeholders in',
   'source-string-changed': 'Review the translation of',
   'missing-document': 'Translate the missing document',
-  'new-document': 'Check localization of the new article',
+  'new-document': 'Translate the new article',
   'obsolete-document': 'Check whether to remove the retired localized article',
   'document-section-changed': 'Review the changed section in',
   'markdown-structure': 'Check Markdown structure in',
@@ -124,8 +124,9 @@ function snippet(value: string): string {
   const characters = Array.from(value.slice(0, 362));
   return characters.slice(0, 180).join('').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ') + (characters.length > 180 ? '…' : '');
 }
-const code = (value: string) => '<code>' + escape(snippet(value)).replace(/[@#*_\[\]`\\|]/g,
+const inlineCode = (value: string) => '<code>' + escape(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')).replace(/[@#*_\[\]`\\|]/g,
   character => '&#' + character.charCodeAt(0) + ';') + '</code>';
+const code = (value: string) => inlineCode(snippet(value));
 const labelFor = (locale: string) => 'ocr-translation-watcher:' + locale;
 const markerFor = (locale: string) => '<!-- ocr-translation-watcher:v1:' + locale + ' -->';
 
@@ -144,53 +145,106 @@ function changeExcerpt(before?: string, after?: string): string[] {
   return before !== undefined ? ['− ' + code(before)] : after !== undefined ? ['+ ' + code(after)] : [];
 }
 
-export function renderIssue(report: Report): { title: string; body: string; digest: string } {
+const layoutVersion = 2;
+const formatNumber = new Intl.NumberFormat('en-US');
+
+function bySurface(findings: readonly Finding[]) {
+  const groups = new Map<string, Finding[]>();
+  for (const item of findings) {
+    const group = groups.get(item.surface);
+    if (group) group.push(item);
+    else groups.set(item.surface, [item]);
+  }
+  return [...groups].sort(([a], [b]) => lexical(a, b)).map(([surface, items]) => {
+    const resources = new Map<string, number>();
+    for (const item of items) {
+      const resource = item.sourceDocument ? [item.sourceDocument] : [item.source.path, item.subject];
+      resources.set(JSON.stringify(resource), item.sourceWords ?? 0);
+    }
+    return {
+      surface, items,
+      confirmed: items.filter(item => item.certainty === 'confirmed').length,
+      words: [...resources.values()].reduce((total, count) => total + count, 0),
+    };
+  });
+}
+
+export function renderIssue(report: Report): { title: string; body: string; digest: string; layoutMarker: string } {
   const signature = digest(report.findings.map(item => item.fingerprint).sort(lexical));
+  const groups = bySurface(report.findings);
+  const layoutMarker = '<!-- layout:v' + layoutVersion + ':' + digest(groups.map(({ surface, words }) => [surface, words])) + ' -->';
   const base = 'https://github.com/' + report.upstream;
   const blob = (site: Site, commit: string) => base + '/blob/' + commit + '/'
     + site.path.split('/').map(segment => encodeURIComponent(segment).replaceAll('(', '%28').replaceAll(')', '%29')).join('/')
     + (/\.mdx?$/i.test(site.path) ? '?plain=1' : '') + '#L' + site.line;
   const title = 'Translation maintenance · ' + report.locale;
-  const confirmed = report.findings.filter(item => item.certainty === 'confirmed').length;
-  const header = [
-    markerFor(report.locale), '<!-- findings:' + signature + ' -->', '',
+  let body = [
+    markerFor(report.locale), '<!-- findings:' + signature + ' -->', layoutMarker, '',
     'Upstream [snapshot](' + base + '/commit/' + report.head + ') · [review baseline](' + base + '/commit/' + report.base
-      + ') · [source diff](' + base + '/compare/' + report.base + '...' + report.head + ')', '',
-    confirmed + ' confirmed finding(s) · ' + (report.findings.length - confirmed) + ' item(s) for human review.', '',
-    'Review items reflect changes in source or observable structure. Close them by reviewing and recording the matching fingerprint in configuration.',
+      + ') · [source diff](' + base + '/compare/' + report.base + '...' + report.head + ')',
+    '',
   ].join('\n');
-  const blocks = report.findings.map(item => {
-    const showCurrent = !['obsolete-document', 'obsolete-key', 'obsolete-registration'].includes(item.kind)
-      && (item.kind !== 'document-section-changed' || item.after !== undefined);
-    const refs = [showCurrent ? '[source](' + blob(item.source, report.head) + ')' : '[source snapshot](' + base + '/commit/' + report.head + ')'];
-    if (item.before) refs.push('[previous source](' + blob(item.before, report.base) + ')');
-    refs.push('target ' + code(item.target.path));
-    if (!['missing-document', 'new-document'].includes(item.kind) && (item.kind !== 'missing-key' || item.target.line > 1)) {
-      refs.push('[target location](' + blob(item.target, report.head) + ')');
-    }
-    return [
-      '- [ ] **' + item.surface + ' · ' + (item.certainty === 'confirmed' ? 'Confirmed' : 'Review') + '** '
-        + tasks[item.kind] + ' ' + code(item.subject) + ' · ' + refs.join(' · '),
-      ...(item.detail ? ['  ' + code(item.detail)] : []),
-      ...changeExcerpt(item.before?.value, item.after?.value).map(line => '  ' + line),
-      ...(item.certainty === 'review' ? ['  Fingerprint ' + code(item.fingerprint)] : []),
-    ].join('  \n');
-  });
+  if (!groups.length) {
+    return { title, body: body + '\nAll tracked findings are resolved.\n', digest: signature, layoutMarker };
+  }
 
-  let body = header + (blocks.length ? '\n\n' : '\n\nAll tracked findings are resolved.\n');
+  body += '\n## Summary\n\n| Surface | Confirmed | Review | Source words |\n| --- | ---: | ---: | ---: |\n';
+  let summaryBytes = 0;
+  let summarized = 0;
+  for (const { surface, confirmed, items, words } of groups) {
+    const row = '| ' + inlineCode(surface) + ' | ' + formatNumber.format(confirmed) + ' | '
+      + formatNumber.format(items.length - confirmed) + ' | ' + formatNumber.format(words) + ' |\n';
+    summaryBytes += Buffer.byteLength(row);
+    if (summaryBytes > 8_000) break;
+    body += row;
+    summarized++;
+  }
+  const confirmed = groups.reduce((total, group) => total + group.confirmed, 0);
+  const totalWords = groups.reduce((total, group) => total + group.words, 0);
+  body += '| **Total** | **' + formatNumber.format(confirmed) + '** | **'
+    + formatNumber.format(report.findings.length - confirmed) + '** | **' + formatNumber.format(totalWords) + '** |\n';
+  if (summarized < groups.length) {
+    body += '\nThe total includes ' + (groups.length - summarized) + ' surface(s) omitted from this table.\n';
+  }
+  body += '\nWord counts cover each affected English document or string once per surface. Markdown counts exclude frontmatter and code.\n';
+  if (confirmed < report.findings.length) {
+    body += '\nFor review items, check the translation and add the fingerprint to the locale’s acknowledgment list.\n';
+  }
+
   let shown = 0;
   let bytes = Buffer.byteLength(body);
-  for (const block of blocks) {
-    bytes += Buffer.byteLength(block) + 2;
-    if (bytes > 58_000) break;
-    body += block + '\n\n';
-    shown++;
+  surfaces: for (const { surface, items } of groups) {
+    let heading = '\n### ' + surface + '\n\n| Status | Finding | Source | Target |\n| --- | --- | --- | --- |\n';
+    for (const item of items) {
+      const showCurrent = !['obsolete-document', 'obsolete-key', 'obsolete-registration'].includes(item.kind)
+        && (item.kind !== 'document-section-changed' || item.after !== undefined);
+      const refs = [showCurrent ? '[Current](' + blob(item.source, report.head) + ')'
+        : '[Snapshot](' + base + '/commit/' + report.head + ')'];
+      if (item.before) refs.push('[Previous](' + blob(item.before, report.base) + ')');
+      const target = [inlineCode(item.target.path)];
+      if (!['missing-document', 'new-document'].includes(item.kind) && (item.kind !== 'missing-key' || item.target.line > 1)) {
+        target.push('[Open](' + blob(item.target, report.head) + ')');
+      }
+      const summary = [
+        tasks[item.kind] + ' ' + code(item.subject),
+        ...(item.detail ? [code(item.detail)] : []),
+        ...changeExcerpt(item.before?.value, item.after?.value),
+        ...(item.certainty === 'review' ? ['Fingerprint ' + inlineCode(item.fingerprint)] : []),
+      ];
+      const row = '| ' + (item.certainty === 'confirmed' ? 'Confirmed' : 'Review') + ' | ' + summary.join('<br>')
+        + ' | ' + refs.join('<br>') + ' | ' + target.join('<br>') + ' |\n';
+      bytes += Buffer.byteLength(heading) + Buffer.byteLength(row);
+      if (bytes > 58_000) break surfaces;
+      body += heading + row;
+      heading = '';
+      shown++;
+    }
   }
-  if (shown < blocks.length) {
-    body += '**' + (blocks.length - shown) + ' additional finding(s).** Retrieve the full checklist from the '
-      + 'latest watcher workflow report or rerun the local CLI with --json.\n';
+  if (shown < report.findings.length) {
+    body += '\n**' + (report.findings.length - shown) + ' additional finding(s).** See the latest workflow report '
+      + 'or rerun the local CLI with --json for the full details.\n';
   }
-  return { title, body, digest: signature };
+  return { title, body, digest: signature, layoutMarker };
 }
 
 export async function reconcile(tracker: Tracker, report: Report): Promise<'unchanged' | 'created' | 'updated' | 'closed' | 'reopened'> {
@@ -216,10 +270,12 @@ export async function reconcile(tracker: Tracker, report: Report): Promise<'unch
   }
   const stored = /^<!-- findings:([a-f0-9]{64}) -->\r?$/m.exec(issue.body)?.[1];
   if (!stored) throw new Error('Tracking issue is missing its findings marker for ' + report.locale);
-  if (stored === rendered.digest) return 'unchanged';
+  const findingsChanged = stored !== rendered.digest;
+  const layoutChanged = !issue.body.split(/\r?\n/).includes(rendered.layoutMarker);
+  if (!findingsChanged && !layoutChanged) return 'unchanged';
 
   const desired = report.findings.length ? 'open' : 'closed';
-  const stateChanged = issue.state !== desired;
+  const stateChanged = findingsChanged && issue.state !== desired;
   await tracker.update(issue.number, {
     body: rendered.body,
     ...(stateChanged ? { state: desired, state_reason: desired === 'closed' ? 'completed' : 'reopened' } : {}),

@@ -91,7 +91,7 @@ function documentPairs(head: Snapshot, spec: Documents) {
       if (head.files.has(pair.target) && (!localized || localized.document !== pair.target || !registry.available(slug))) {
         registrations.push(finding({
           kind: 'missing-registration', certainty: 'confirmed', surface: spec.surface, subject: slug,
-          source: entry, target: localized ?? location(spec.registry.target),
+          source: entry, target: localized ?? location(spec.registry.target), sourceDocument: entry.document,
           detail: 'Register ' + pair.target + ' in the target article map and locale directory',
         }));
       }
@@ -116,7 +116,7 @@ function documents(base: Snapshot, head: Snapshot, spec: Documents): Finding[] {
   const matchedTargets = new Set(pairs.map(pair => pair.target));
   for (const pair of pairs) {
     const { source, target, subject } = pair;
-    const common = { surface: spec.surface, source: location(source), target: location(target) };
+    const common = { surface: spec.surface, source: location(source), target: location(target), sourceDocument: source };
     const previous = base.files.get(source);
     const current = required(head, source);
     const localized = head.files.get(target);
