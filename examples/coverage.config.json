@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "upstream": {
+    "repo": "alibaba/open-code-review",
+    "branch": "main"
+  },
+  "baseline": "9cb5ae13aa2a842e0f03e5638e5ac2f00df56931",
+  "locales": [
+    {
+      "id": "id",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "website-blog"
+      ]
+    },
+    {
+      "id": "zh",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "website-blog",
+        "shared-ide",
+        "vscode-nls",
+        "vscode-readme",
+        "idea-host",
+        "idea-bundle",
+        "idea-readme"
+      ]
+    },
+    {
+      "id": "ja",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "website-blog",
+        "shared-ide",
+        "vscode-nls",
+        "vscode-readme"
+      ]
+    },
+    {
+      "id": "ko",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "shared-ide",
+        "vscode-nls",
+        "vscode-readme",
+        "codex-guide"
+      ]
+    },
+    {
+      "id": "ru",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "shared-ide",
+        "vscode-nls",
+        "vscode-readme"
+      ]
+    },
+    {
+      "id": "tr",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "shared-ide",
+        "vscode-nls"
+      ]
+    },
+    {
+      "id": "pt",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "shared-ide",
+        "vscode-nls",
+        "vscode-readme"
+      ]
+    },
+    {
+      "id": "vi",
+      "surfaces": [
+        "website-ui",
+        "readme",
+        "contributing"
+      ]
+    },
+    {
+      "id": "fr",
+      "surfaces": [
+        "readme"
+      ]
+    }
+  ]
+}

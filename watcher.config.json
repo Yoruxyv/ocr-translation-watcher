@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "upstream": {
+    "repo": "alibaba/open-code-review",
+    "branch": "main"
+  },
+  "baseline": "9cb5ae13aa2a842e0f03e5638e5ac2f00df56931",
+  "locales": [
+    {
+      "id": "id",
+      "surfaces": [
+        "website-ui",
+        "website-docs",
+        "readme",
+        "contributing",
+        "website-blog"
+      ],
+      "exclude": [],
+      "acknowledged": []
+    }
+  ]
+}

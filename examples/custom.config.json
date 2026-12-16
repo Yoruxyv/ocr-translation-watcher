@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "upstream": {
+    "repo": "example/project",
+    "branch": "main"
+  },
+  "baseline": "1111111111111111111111111111111111111111",
+  "tracker": "example/translation-tracker",
+  "locales": [
+    {
+      "id": "id",
+      "exclude": [
+        "docs/en/drafts/**"
+      ],
+      "acknowledged": [],
+      "surfaces": [
+        {
+          "name": "web-app",
+          "kind": "dictionary",
+          "format": "json",
+          "source": "web/locales/en.json",
+          "target": "web/locales/id.json"
+        },
+        {
+          "name": "handbook",
+          "kind": "documents",
+          "tree": true,
+          "source": "docs/en/",
+          "target": "docs/id/"
+        }
+      ]
+    }
+  ]
+}
