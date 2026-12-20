@@ -66,29 +66,17 @@ function snapshot(cwd: string, ref: string, needed: (path: string) => boolean): 
   return { commit, files };
 }
 
-export async function verifyRemoteBaseline(repo: string, base: string, head: string, request: typeof fetch = fetch) {
+function verifyBaseline(directory: string, base: string, head: string): void {
   if (base === head) return;
-  // The shallow transfer provides both trees without the commit history needed for merge-base.
-  let response: Response;
-  try {
-    response = await request('https://api.github.com/repos/' + repo + '/compare/' + base + '...' + head + '?per_page=1', {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(30_000),
-      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-    });
-  } catch {
-    throw new Error('Could not verify upstream baseline ancestry');
-  }
-  if (!response.ok) {
-    throw new Error('Could not verify upstream baseline ancestry (HTTP ' + response.status + ')');
-  }
-  const comparison: { status?: string; merge_base_commit?: { sha?: string } } | null =
-    await response.json().catch(() => null);
-  if (comparison?.status !== 'ahead' || comparison.merge_base_commit?.sha !== base) {
-    throw new Error('Baseline ancestry could not be established for the watched upstream commit');
-  }
+  git(directory, 'verify baseline ancestry (an ancestor and sufficient Git history are required)',
+    ['merge-base', '--is-ancestor', base, head]);
 }
 
-export async function fetchSnapshots(config: Config, local?: { path: string; ref?: string }) {
+export async function fetchSnapshots(
+  config: Config,
+  local?: { path: string; ref?: string },
+  upstream = 'https://github.com/' + config.upstream.repo + '.git',
+) {
   const surfaces = config.locales.flatMap(locale => locale.surfaces);
   const needed = (path: string) => includesPath(surfaces, path);
   if (local) {
@@ -97,24 +85,28 @@ export async function fetchSnapshots(config: Config, local?: { path: string; ref
     if (!/^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]+$/.test(ref)) throw new Error('Invalid local Git ref');
     const base = snapshot(path, config.baseline, needed);
     const head = snapshot(path, ref, needed);
-    if (base.commit !== head.commit) {
-      git(path, 'verify baseline ancestry (an ancestor and sufficient local history are required)',
-        ['merge-base', '--is-ancestor', base.commit, head.commit]);
-    }
+    verifyBaseline(path, base.commit, head.commit);
     return { base, head };
   }
   const directory = await mkdtemp(join(tmpdir(), 'ocr-translation-watcher-'));
   try {
     git(directory, 'initialize temporary repository', ['init', '--bare', '--quiet']);
+    const fetchArgs = ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'fetch', '--quiet', '--no-tags'];
     git(directory, 'fetch upstream branch and baseline', [
-      '-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'fetch', '--quiet', '--no-tags', '--depth=1',
-      '--', 'https://github.com/' + config.upstream.repo + '.git',
+      ...fetchArgs, '--depth=1', '--', upstream,
       '+refs/heads/' + config.upstream.branch + ':refs/watcher/head',
       '+' + config.baseline + ':refs/watcher/base',
     ]);
     const base = snapshot(directory, 'refs/watcher/base', needed);
     const head = snapshot(directory, 'refs/watcher/head', needed);
-    await verifyRemoteBaseline(config.upstream.repo, base.commit, head.commit);
+    if (base.commit !== head.commit && git(directory, 'check Git history depth',
+      ['rev-parse', '--is-shallow-repository']).toString().trim() === 'true') {
+      // Use the pinned head so a branch update during the scan cannot change the ancestry check.
+      git(directory, 'fetch upstream commit history', [
+        ...fetchArgs, '--unshallow', '--filter=tree:0', '--', upstream, head.commit,
+      ]);
+    }
+    verifyBaseline(directory, base.commit, head.commit);
     return { base, head };
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
