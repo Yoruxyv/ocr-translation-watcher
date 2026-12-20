@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { resolveActionsTracker } from '../src/config.js';
-import { verifyRemoteBaseline } from '../src/git.js';
+import { fetchSnapshots } from '../src/git.js';
 import { scan } from '../src/scan.js';
 import { baseline, configFor, currentFiles, sha, sourceJson } from './fixtures.js';
 
@@ -31,6 +32,7 @@ test('reads immutable real Git snapshots, rejects missing Git refs and leaves di
   git(['add', '.']);
   git(['commit', '-qm', 'Baseline']);
   const base = git(['rev-parse', 'HEAD']);
+  git(['commit', '--allow-empty', '-qm', 'Intermediate commit']);
   await files(Object.entries(currentFiles));
   git(['add', '.']);
   git(['commit', '-qm', 'Translation drift']);
@@ -51,6 +53,22 @@ test('reads immutable real Git snapshots, rejects missing Git refs and leaves di
   git(['update-ref', 'refs/heads/divergent', fork]);
   await assert.rejects(() => scan(configFor(fork), { path }), /verify baseline ancestry/);
   await assert.rejects(() => scan(configFor(current), { path, ref: 'refs/heads/divergent' }), /verify baseline ancestry/);
+
+  git(['config', 'uploadpack.allowFilter', 'true']);
+  git(['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+  const rest = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 403 }));
+  const upstream = pathToFileURL(path).href;
+  const loadRemote = (settings: ReturnType<typeof configFor>) => fetchSnapshots(settings, undefined, upstream);
+  const [remote] = await scan(config, undefined, loadRemote);
+  assert.deepEqual(remote, report);
+  const [sameCommit] = await scan(configFor(current), undefined, loadRemote);
+  assert.equal(sameCommit?.head, current);
+  assert.equal(sameCommit?.base, current);
+  await assert.rejects(() => scan(configFor(fork), undefined, loadRemote), /verify baseline ancestry/);
+  await assert.rejects(() => scan(configFor(sha('a')), undefined, loadRemote), /fetch upstream branch and baseline/);
+
+  assert.equal(rest.mock.callCount(), 0, 'Remote ancestry checks must use Git alone');
+
   git(['replace', base, current]);
   assert.equal((await scan(config, { path }))[0]?.findings.length, 6);
 
@@ -65,27 +83,6 @@ test('reads immutable real Git snapshots, rejects missing Git refs and leaves di
   assert.equal(JSON.parse(output)[0].findings.length, 4);
   assert.throws(() => execFileSync(process.execPath, [...command, '--apply'], { stdio: ['ignore', 'pipe', 'pipe'] }),
     /Apply requires a scheduled or manually dispatched watcher workflow/);
-});
-
-test('remote baseline verification uses a credential-free GET and fails closed', async () => {
-  const base = sha('1');
-  const head = sha('2');
-  const repo = 'alibaba/open-code-review';
-  await verifyRemoteBaseline(repo, base, base, () => { throw new Error('Unexpected network call'); });
-  const valid: typeof fetch = async (url, init) => {
-    assert.equal(url, 'https://api.github.com/repos/' + repo + '/compare/' + base + '...' + head + '?per_page=1');
-    assert.equal(init?.method, 'GET');
-    assert.equal(init?.redirect, 'error');
-    assert.equal(new Headers(init?.headers).has('Authorization'), false);
-    return Response.json({ status: 'ahead', merge_base_commit: { sha: base } });
-  };
-  await verifyRemoteBaseline(repo, base, head, valid);
-  await assert.rejects(() => verifyRemoteBaseline(repo, base, head, async () =>
-    Response.json({ status: 'diverged', merge_base_commit: { sha: sha('3') } })), /ancestry could not be established/);
-  await assert.rejects(() => verifyRemoteBaseline(repo, base, head, async () =>
-    new Response('rate limited', { status: 403 })), /HTTP 403/);
-  await assert.rejects(() => verifyRemoteBaseline(repo, base, head, async () =>
-    new Response('invalid JSON')), /ancestry could not be established/);
 });
 
 test('the hosted tracker defaults to the workflow repository and respects explicit pins', () => {
