@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { includesPath } from './detect.js';
 import { commitPattern } from './model.js';
 import type { Snapshot } from './model.js';
@@ -9,18 +10,35 @@ import type { Config } from './config.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_OUTPUT = 64 * 1024 * 1024;
+
+class TemporaryFetchError extends Error {}
+
 function git(cwd: string | undefined, operation: string, args: string[], input?: string): Buffer {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !name.startsWith('GIT_') && !['GH_TOKEN', 'GITHUB_TOKEN'].includes(name)));
-  const result = spawnSync('git', args, {
+  const result = childProcess.spawnSync('git', args, {
     cwd, input, env: {
-      ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+      ...env, LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
       GIT_NO_REPLACE_OBJECTS: '1',
     },
     timeout: 180_000, maxBuffer: MAX_OUTPUT, windowsHide: true,
   });
   if (result.error || result.status !== 0) {
     const reason = (result.error as NodeJS.ErrnoException | undefined)?.code ?? 'exit ' + result.status;
+    if (args.includes('fetch')) {
+      // Git stderr can include credentials, URLs or untrusted remote text. Only report known categories.
+      const stderr = result.stderr?.toString() ?? '';
+      const http = /(?:returned error: |HTTP )(\d{3})\b/.exec(stderr)?.[1];
+      if (http) {
+        const Failure = /^(408|429|5\d\d)$/.test(http) ? TemporaryFetchError : Error;
+        throw new Failure('Git ' + operation + ' failed (HTTP ' + http + ')');
+      }
+      if (reason === 'ETIMEDOUT'
+        || /timed out|could not resolve host|connection reset|early EOF|curl (?:18|28|52|55|56|92)\b/i.test(stderr)) {
+        throw new TemporaryFetchError('Git ' + operation + ' failed (connection interrupted)');
+      }
+      if (/couldn't find remote ref/i.test(stderr)) throw new Error('Upstream branch was not found');
+    }
     throw new Error('Git ' + operation + ' failed (' + reason + ')');
   }
   return result.stdout;
@@ -91,22 +109,22 @@ export async function fetchSnapshots(
   const directory = await mkdtemp(join(tmpdir(), 'ocr-translation-watcher-'));
   try {
     git(directory, 'initialize temporary repository', ['init', '--bare', '--quiet']);
-    const fetchArgs = ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'fetch', '--quiet', '--no-tags'];
-    git(directory, 'fetch upstream branch and baseline', [
-      ...fetchArgs, '--depth=1', '--', upstream,
-      '+refs/heads/' + config.upstream.branch + ':refs/watcher/head',
-      '+' + config.baseline + ':refs/watcher/base',
-    ]);
-    const base = snapshot(directory, 'refs/watcher/base', needed);
-    const head = snapshot(directory, 'refs/watcher/head', needed);
-    if (base.commit !== head.commit && git(directory, 'check Git history depth',
-      ['rev-parse', '--is-shallow-repository']).toString().trim() === 'true') {
-      // Use the pinned head so a branch update during the scan cannot change the ancestry check.
-      git(directory, 'fetch upstream commit history', [
-        ...fetchArgs, '--unshallow', '--filter=tree:0', '--', upstream, head.commit,
-      ]);
+    // An ancestor must be reachable from this branch. No separate SHA or shallow-history fetch is needed.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        git(directory, 'fetch upstream branch', [
+          '-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'fetch', '--quiet', '--no-tags',
+          '--', upstream, '+refs/heads/' + config.upstream.branch + ':refs/watcher/head',
+        ]);
+        break;
+      } catch (error) {
+        if (!(error instanceof TemporaryFetchError) || attempt >= 3) throw error;
+        await delay(attempt * 1000);
+      }
     }
-    verifyBaseline(directory, base.commit, head.commit);
+    const head = snapshot(directory, 'refs/watcher/head', needed);
+    verifyBaseline(directory, config.baseline, head.commit);
+    const base = config.baseline === head.commit ? head : snapshot(directory, config.baseline, needed);
     return { base, head };
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
