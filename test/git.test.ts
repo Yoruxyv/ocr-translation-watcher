@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync, type SpawnSyncOptionsWithBufferEncoding } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
@@ -54,18 +54,60 @@ test('reads immutable real Git snapshots, rejects missing Git refs and leaves di
   await assert.rejects(() => scan(configFor(fork), { path }), /verify baseline ancestry/);
   await assert.rejects(() => scan(configFor(current), { path, ref: 'refs/heads/divergent' }), /verify baseline ancestry/);
 
-  git(['config', 'uploadpack.allowFilter', 'true']);
-  git(['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+  const spawn = childProcess.spawnSync;
+  const fetches: string[][] = [];
+  let failures = 0;
+  let message = 'fatal: unable to access private-url: The requested URL returned error: 503';
+  t.mock.method(childProcess, 'spawnSync', (cmd: string, args: string[], options: SpawnSyncOptionsWithBufferEncoding) => {
+    if (args.includes('fetch')) {
+      fetches.push(args);
+      if (failures > 0) {
+        failures--;
+        return { status: 128, stderr: Buffer.from(message) };
+      }
+    }
+    return spawn(cmd, args, options);
+  });
   const rest = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 403 }));
   const upstream = pathToFileURL(path).href;
   const loadRemote = (settings: ReturnType<typeof configFor>) => fetchSnapshots(settings, undefined, upstream);
   const [remote] = await scan(config, undefined, loadRemote);
   assert.deepEqual(remote, report);
+  assert.equal(fetches.length, 1);
+  assert.ok(fetches[0]?.includes('+refs/heads/main:refs/watcher/head'));
+  assert.ok(!fetches[0]?.some(arg => arg.startsWith('--depth') || arg.includes(base)));
   const [sameCommit] = await scan(configFor(current), undefined, loadRemote);
   assert.equal(sameCommit?.head, current);
   assert.equal(sameCommit?.base, current);
   await assert.rejects(() => scan(configFor(fork), undefined, loadRemote), /verify baseline ancestry/);
-  await assert.rejects(() => scan(configFor(sha('a')), undefined, loadRemote), /fetch upstream branch and baseline/);
+  await assert.rejects(() => scan(configFor(sha('a')), undefined, loadRemote), /verify baseline ancestry/);
+  assert.equal(fetches.length, 4);
+
+  await t.test('a temporary fetch failure recovers with the same scan result', async () => {
+    fetches.length = 0;
+    failures = 1;
+    assert.deepEqual(await scan(config, undefined, loadRemote), [report]);
+    assert.equal(fetches.length, 2);
+  });
+
+  await t.test('fetch retries are bounded and errors omit remote text', async () => {
+    fetches.length = 0;
+    failures = 4;
+    await assert.rejects(() => scan(config, undefined, loadRemote), {
+      message: 'Git fetch upstream branch failed (HTTP 503)',
+    });
+    assert.equal(fetches.length, 3);
+  });
+
+  await t.test('a forbidden fetch fails immediately', async () => {
+    fetches.length = 0;
+    failures = 1;
+    message = 'fatal: unable to access private-url: The requested URL returned error: 403';
+    await assert.rejects(() => scan(config, undefined, loadRemote), {
+      message: 'Git fetch upstream branch failed (HTTP 403)',
+    });
+    assert.equal(fetches.length, 1);
+  });
 
   assert.equal(rest.mock.callCount(), 0, 'Remote ancestry checks must use Git alone');
 
