@@ -106,13 +106,13 @@ function documentPairs(head: Snapshot, spec: Documents) {
   return { pairs: [...pairs.values()], registrations };
 }
 
-function documents(base: Snapshot, head: Snapshot, spec: Documents): Finding[] {
+function documents(base: Snapshot, head: Snapshot, spec: Documents, input: ReturnType<typeof documentPairs>): Finding[] {
   if (!spec.tree) required(base, spec.source);
   else if (![...base.files.keys()].some(path => markdownIn(path, spec.source))) {
     throw new Error('No baseline Markdown files in ' + spec.source);
   }
 
-  const { pairs, registrations: result } = documentPairs(head, spec);
+  const { pairs, registrations: result } = input;
   const matchedTargets = new Set(pairs.map(pair => pair.target));
   for (const pair of pairs) {
     const { source, target, subject } = pair;
@@ -185,16 +185,40 @@ export function addedArticles(base: Snapshot, head: Snapshot, surfaces: readonly
   });
 }
 
-export function detect(
+export type Coverage = {
+  surface: string;
+  kind: 'dictionary' | 'documents' | 'excluded';
+  total?: number;
+  label?: string;
+};
+
+export function inspect(
   base: Snapshot, head: Snapshot, surfaces: readonly Surface[], exclusions: readonly string[],
   acknowledgements: ReadonlySet<string>,
-): Finding[] {
+) {
   if (!surfaces.length) throw new Error('Configure at least one surface for each locale');
-  return surfaces.flatMap(surface => surface.kind === 'dictionary'
-    ? dictionary(base, head, surface.spec)
-    : documents(base, head, surface.spec))
-    .filter(item => !exclusions.some(glob => matchesGlob(item.source.path, glob) || matchesGlob(item.target.path, glob)))
+  const excluded = (source: string, target: string) =>
+    exclusions.some(glob => matchesGlob(source, glob) || matchesGlob(target, glob));
+  const coverage: Coverage[] = [];
+  const findings = surfaces.flatMap(surface => {
+    const name = surface.spec.surface;
+    if (surface.kind === 'dictionary') {
+      const skip = excluded(surface.spec.source, surface.spec.target);
+      coverage.push({ surface: name, kind: skip ? 'excluded' : 'dictionary' });
+      return dictionary(base, head, surface.spec);
+    }
+    const input = documentPairs(head, surface.spec);
+    const count = input.pairs.filter(pair => !excluded(pair.source, pair.target)).length;
+    coverage.push({ surface: name, kind: count ? 'documents' : 'excluded', total: surface.spec.tree ? count : undefined });
+    return documents(base, head, surface.spec, input);
+  })
+    .filter(item => !excluded(item.source.path, item.target.path))
     .filter(item => item.certainty === 'confirmed' || !acknowledgements.has(item.fingerprint))
     .sort((a, b) => lexical(a.surface, b.surface) || lexical(a.source.path, b.source.path)
       || lexical(a.subject, b.subject) || lexical(a.kind, b.kind) || lexical(a.fingerprint, b.fingerprint));
+  return { findings, coverage };
+}
+
+export function detect(...args: Parameters<typeof inspect>): Finding[] {
+  return inspect(...args).findings;
 }

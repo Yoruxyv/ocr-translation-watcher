@@ -1,3 +1,4 @@
+import type { Coverage } from './detect.js';
 import { digest, lexical, localePattern, repoPattern } from './model.js';
 import type { Finding, FindingKind, Site } from './model.js';
 
@@ -104,7 +105,10 @@ export class GitHubTracker implements Tracker {
   }
 }
 
-export type Report = { upstream: string; base: string; head: string; locale: string; findings: Finding[]; newArticles: { surface: string; path: string }[] };
+export type Report = {
+  upstream: string; base: string; head: string; locale: string;
+  coverage: Coverage[]; findings: Finding[]; newArticles: { surface: string; path: string }[];
+};
 
 const tasks: Record<FindingKind, string> = {
   'missing-key': 'Add a translation for',
@@ -145,34 +149,78 @@ function changeExcerpt(before?: string, after?: string): string[] {
   return before !== undefined ? ['− ' + code(before)] : after !== undefined ? ['+ ' + code(after)] : [];
 }
 
-const layoutVersion = 2;
-const formatNumber = new Intl.NumberFormat('en-US');
+const layoutVersion = 3;
+const number = new Intl.NumberFormat('en-US').format;
+const count = (n: number, noun: string) => number(n) + ' ' + noun + (n === 1 ? '' : 's');
+const missingTranslation = (item: Finding) =>
+  item.kind === 'missing-key' || item.kind === 'missing-document' || item.kind === 'new-document';
 
-function bySurface(findings: readonly Finding[]) {
-  const groups = new Map<string, Finding[]>();
-  for (const item of findings) {
-    const group = groups.get(item.surface);
-    if (group) group.push(item);
-    else groups.set(item.surface, [item]);
+function translationStatus(area: Coverage, items: Finding[]): string {
+  if (area.kind === 'excluded' && !items.length) return '⏭️ Excluded';
+  const missing = items.filter(missingTranslation).length;
+  const fixes = items.filter(item => item.certainty === 'confirmed').length - missing;
+  let status: string;
+  if (area.kind === 'dictionary') status = missing ? count(missing, 'missing key') : 'No missing keys';
+  else if (area.total) status = number(area.total - missing) + '/' + number(area.total) + (area.total === 1 ? ' article present' : ' articles present');
+  else status = missing ? 'Translation missing' : 'Translation available';
+  if (fixes) status += ' · ' + number(fixes) + (fixes === 1 ? ' fix required' : ' fixes required');
+  return (missing || fixes ? '⚠️ ' : '✅ ') + status;
+}
+
+function overview(report: Report, groups: Map<string, Finding[]>): string {
+  const missing = report.findings.filter(missingTranslation);
+  const keys = missing.filter(item => item.kind === 'missing-key').length;
+  const docs = missing.length - keys;
+  const reviews = report.findings.filter(item => item.certainty === 'review').length;
+  const fixes = report.findings.length - missing.length - reviews;
+  let language = report.locale;
+  try {
+    language = new Intl.DisplayNames('en', { type: 'language', fallback: 'none' }).of(report.locale) ?? language;
+  } catch { /* Custom locale identifiers may not be BCP 47 tags. */ }
+  let text = '## ' + (report.locale === 'id' ? '🇮🇩 ' : '') + language + ' translation status\n\n';
+  if (!report.coverage.some(area => area.kind !== 'excluded') && !report.findings.length) {
+    return text + 'No translations are in scope for this scan.\n';
   }
-  return [...groups].sort(([a], [b]) => lexical(a, b)).map(([surface, items]) => {
-    const resources = new Map<string, number>();
-    for (const item of items) {
-      const resource = item.sourceDocument ? [item.sourceDocument] : [item.source.path, item.subject];
-      resources.set(JSON.stringify(resource), item.sourceWords ?? 0);
-    }
-    return {
-      surface, items,
-      confirmed: items.filter(item => item.certainty === 'confirmed').length,
-      words: [...resources.values()].reduce((total, count) => total + count, 0),
-    };
-  });
+  if (missing.length) {
+    const work = [keys && count(keys, 'key'), docs && count(docs, 'document')].filter(Boolean).join(' and ');
+    const words = missing.reduce((sum, item) => sum + (item.sourceWords ?? 0), 0);
+    text += '📝 **Translate ' + work + '.**' + (words ? ' ' + count(words, 'source word') + ' in missing translations.' : '') + '\n';
+  } else if (report.findings.length) {
+    text += '✅ **No new keys or documents to translate.**\n';
+  } else {
+    text += '✅ **All tracked translation checks passed.** All tracked findings are resolved.\n';
+  }
+
+  text += '\n### Translation overview\n\n| Category | Coverage | Review items |\n| --- | --- | ---: |\n';
+  let rows = 0;
+  for (const area of report.coverage) {
+    const items = groups.get(area.surface) ?? [];
+    const review = items.filter(item => item.certainty === 'review').length;
+    const row = '| ' + (area.label ?? inlineCode(area.surface)) + ' | ' + translationStatus(area, items)
+      + ' | ' + (area.kind === 'excluded' && !items.length ? '—' : number(review)) + ' |\n';
+    if (Buffer.byteLength(text) + Buffer.byteLength(row) > 8_000) break;
+    text += row;
+    rows++;
+  }
+  if (rows < report.coverage.length) text += '\nSee the JSON report for the remaining categories.\n';
+  if (fixes) text += '\n**Other confirmed issues to fix** · ' + number(fixes) + '\n';
+  if (reviews) {
+    text += '\n### ⚠️ Updates requiring review (' + number(reviews) + ')\n\n'
+      + 'Check the existing translations against the English source. One document can have several review items.\n';
+  }
+  return text;
 }
 
 export function renderIssue(report: Report): { title: string; body: string; digest: string; layoutMarker: string } {
   const signature = digest(report.findings.map(item => item.fingerprint).sort(lexical));
-  const groups = bySurface(report.findings);
-  const layoutMarker = '<!-- layout:v' + layoutVersion + ':' + digest(groups.map(({ surface, words }) => [surface, words])) + ' -->';
+  const groups = new Map<string, Finding[]>();
+  for (const item of report.findings) {
+    const group = groups.get(item.surface);
+    if (group) group.push(item);
+    else groups.set(item.surface, [item]);
+  }
+  const summary = overview(report, groups);
+  const layoutMarker = '<!-- layout:v' + layoutVersion + ':' + digest(summary) + ' -->';
   const base = 'https://github.com/' + report.upstream;
   const blob = (site: Site, commit: string) => base + '/blob/' + commit + '/'
     + site.path.split('/').map(segment => encodeURIComponent(segment).replaceAll('(', '%28').replaceAll(')', '%29')).join('/')
@@ -180,40 +228,21 @@ export function renderIssue(report: Report): { title: string; body: string; dige
   const title = 'Translation maintenance · ' + report.locale;
   let body = [
     markerFor(report.locale), '<!-- findings:' + signature + ' -->', layoutMarker, '',
-    'Upstream [snapshot](' + base + '/commit/' + report.head + ') · [review baseline](' + base + '/commit/' + report.base
-      + ') · [source diff](' + base + '/compare/' + report.base + '...' + report.head + ')',
+    summary,
+    '[Upstream snapshot](' + base + '/commit/' + report.head + ') · [Review baseline](' + base + '/commit/' + report.base
+      + ') · [Source diff](' + base + '/compare/' + report.base + '...' + report.head + ')',
     '',
   ].join('\n');
-  if (!groups.length) {
-    return { title, body: body + '\nAll tracked findings are resolved.\n', digest: signature, layoutMarker };
-  }
+  if (!report.findings.length) return { title, body, digest: signature, layoutMarker };
 
-  body += '\n## Summary\n\n| Surface | Confirmed | Review | Source words |\n| --- | ---: | ---: | ---: |\n';
-  let summaryBytes = 0;
-  let summarized = 0;
-  for (const { surface, confirmed, items, words } of groups) {
-    const row = '| ' + inlineCode(surface) + ' | ' + formatNumber.format(confirmed) + ' | '
-      + formatNumber.format(items.length - confirmed) + ' | ' + formatNumber.format(words) + ' |\n';
-    summaryBytes += Buffer.byteLength(row);
-    if (summaryBytes > 8_000) break;
-    body += row;
-    summarized++;
-  }
-  const confirmed = groups.reduce((total, group) => total + group.confirmed, 0);
-  const totalWords = groups.reduce((total, group) => total + group.words, 0);
-  body += '| **Total** | **' + formatNumber.format(confirmed) + '** | **'
-    + formatNumber.format(report.findings.length - confirmed) + '** | **' + formatNumber.format(totalWords) + '** |\n';
-  if (summarized < groups.length) {
-    body += '\nThe total includes ' + (groups.length - summarized) + ' surface(s) omitted from this table.\n';
-  }
-  body += '\nWord counts cover each affected English document or string once per surface. Markdown counts exclude frontmatter and code.\n';
-  if (confirmed < report.findings.length) {
-    body += '\nFor review items, check the translation and add the fingerprint to the locale’s acknowledgment list.\n';
+  body += '\n<details>\n<summary>View affected items and suggested actions (' + number(report.findings.length) + ')</summary>\n';
+  if (report.findings.some(item => item.certainty === 'review')) {
+    body += '\nAfter checking a review item, add its fingerprint to the locale’s <code>acknowledged</code> list in <code>watcher.config.json</code>.\n';
   }
 
   let shown = 0;
   let bytes = Buffer.byteLength(body);
-  surfaces: for (const { surface, items } of groups) {
+  surfaces: for (const [surface, items] of groups) {
     let heading = '\n### ' + surface + '\n\n| Status | Finding | Source | Target |\n| --- | --- | --- | --- |\n';
     for (const item of items) {
       const showCurrent = !['obsolete-document', 'obsolete-key', 'obsolete-registration'].includes(item.kind)
@@ -244,6 +273,7 @@ export function renderIssue(report: Report): { title: string; body: string; dige
     body += '\n**' + (report.findings.length - shown) + ' additional finding(s).** See the latest workflow report '
       + 'or rerun the local CLI with --json for the full details.\n';
   }
+  body += '\n</details>\n';
   return { title, body, digest: signature, layoutMarker };
 }
 

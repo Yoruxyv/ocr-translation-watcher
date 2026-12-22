@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readConfig } from '../src/config.js';
 import { GitHubTracker, reconcile, renderIssue } from '../src/issues.js';
 import type { Issue, Report, Tracker } from '../src/issues.js';
 import { finding } from '../src/model.js';
 import { scan } from '../src/scan.js';
-import { baseline, current, currentFiles, configFor, sha, snapshot } from './fixtures.js';
+import { baseline, current, currentFiles, configFor, sha, snapshot, sourceJson, targetJson } from './fixtures.js';
 
 class MemoryTracker implements Tracker {
   issue?: Issue;
@@ -67,14 +68,18 @@ test('one persistent issue is created, updated, trimmed, closed and reopened wit
   assert.deepEqual(tracker.events, ['reserve', 'create', 'edit', 'edit', 'closed', 'open']);
 });
 
-test('issue tables count each affected resource once and preserve finding details', async () => {
+test('overview counts only missing translations and retains the detailed checks', async () => {
   const head = snapshot('3', { ...currentFiles, 'docs/id/start.md': '# Mulai' });
   const config = configFor();
   const [data] = await scan(config, undefined, async () => ({ base: baseline, head }));
   const rendered = renderIssue(data!);
-  assert.match(rendered.body, /\| <code>articles<\/code> \| 1 \| 2 \| 11 \|/);
-  assert.match(rendered.body, /\| <code>strings<\/code> \| 3 \| 1 \| 4 \|/);
-  assert.match(rendered.body, /\| \*\*Total\*\* \| \*\*4\*\* \| \*\*3\*\* \| \*\*15\*\* \|/);
+  assert.ok(rendered.body.includes('Translate 1 key and 1 document.** 6 source words in missing translations.'));
+  assert.ok(rendered.body.includes('| <code>articles</code> | ⚠️ 1/2 articles present | 2 |'));
+  assert.ok(rendered.body.includes('| <code>strings</code> | ⚠️ 1 missing key · 2 fixes required | 1 |'));
+  assert.ok(rendered.body.includes('Updates requiring review (3)'));
+  assert.ok(rendered.body.includes('<details>\n<summary>View affected items and suggested actions (7)</summary>'));
+  assert.ok(rendered.body.endsWith('</details>\n'));
+  assert.doesNotMatch(rendered.body.split('<details>')[0]!, /Fingerprint|Source words|new\.md/);
   assert.match(rendered.body, /### articles\n\n\| Status \| Finding \| Source \| Target \|/);
   assert.match(rendered.body, /\| Confirmed \| Translate the new article <code>new\.md<\/code>/);
   assert.match(rendered.body, /docs\/en\/new\.md\?plain=1#L1/);
@@ -88,7 +93,46 @@ test('issue tables count each affected resource once and preserve finding detail
   const [acknowledged] = await scan(config, undefined, async () => ({ base: baseline, head }));
   const acknowledgedBody = renderIssue(acknowledged!).body;
   assert.ok(!acknowledgedBody.includes(review.fingerprint));
-  assert.match(acknowledgedBody, /\| <code>strings<\/code> \| 3 \| 0 \| 4 \|/);
+  assert.ok(acknowledgedBody.includes('| <code>strings</code> | ⚠️ 1 missing key · 2 fixes required | 0 |'));
+});
+
+test('coverage reflects matched files and exclusions while reviews carry no word estimate', async () => {
+  const config = configFor();
+  const head = snapshot('3', {
+    ...currentFiles, [sourceJson]: baseline.files.get(sourceJson)!, [targetJson]: baseline.files.get(targetJson)!,
+    'docs/id/new.md': '# Baru',
+  });
+  const run = async () => (await scan(config, undefined, async () => ({ base: baseline, head })))[0]!;
+  const data = await run();
+  const { body } = renderIssue(data);
+  assert.ok(body.includes('No new keys or documents to translate.'));
+  assert.ok(body.includes('✅ 2/2 articles present | 1 |'));
+  assert.ok(body.includes('✅ No missing keys | 0 |'));
+  assert.doesNotMatch(body, /source words|All tracked translation checks passed/i);
+  const tracker = new MemoryTracker();
+  assert.equal(await reconcile(tracker, data), 'created');
+  assert.equal(await reconcile(tracker, { ...data, findings: data.findings.map(f => ({ ...f, sourceWords: 9999 })) }), 'unchanged');
+  config.locales[0]!.exclude.push('docs/id/new.md');
+  const reduced = await run();
+  assert.equal(await reconcile(tracker, reduced), 'updated');
+  assert.ok(tracker.issue!.body!.includes('1/1 article present'));
+  assert.equal(await reconcile(tracker, reduced), 'unchanged');
+  config.locales[0]!.acknowledged.add(data.findings[0]!.fingerprint);
+  assert.equal(await reconcile(tracker, await run()), 'closed');
+  assert.ok(tracker.issue!.body!.includes('All tracked translation checks passed'));
+  assert.doesNotMatch(tracker.issue!.body!, /<details>|Updates requiring review/);
+});
+
+test('Indonesian skips the blog without changing the other blog presets', async () => {
+  for (const path of ['watcher.config.json', 'examples/coverage.config.json']) {
+    const config = await readConfig(path);
+    const id = config.locales.find(locale => locale.id === 'id')!;
+    assert.deepEqual(id.surfaces.map(s => s.spec.surface), ['website-ui', 'website-docs', 'readme', 'contributing']);
+    if (path.startsWith('examples/')) {
+      assert.deepEqual(config.locales.filter(locale => locale.surfaces.some(s => s.spec.surface === 'website-blog'))
+        .map(locale => locale.id), ['zh', 'ja']);
+    }
+  }
 });
 
 test('legacy issues migrate once without changing their identity or state', async () => {
@@ -98,12 +142,13 @@ test('legacy issues migrate once without changing their identity or state', asyn
     const tracker = new MemoryTracker();
     tracker.issue = {
       number: 17, state, pullRequest: false, labels: ['ocr-translation-watcher:id'],
-      body: '<!-- ocr-translation-watcher:v1:id -->\r\n<!-- findings:' + rendered.digest + ' -->\r\n\r\nOld checklist',
+      body: '<!-- ocr-translation-watcher:v1:id -->\r\n<!-- findings:' + rendered.digest + ' -->\r\n'
+        + (state === 'open' ? '<!-- layout:v2:' + '1'.repeat(64) + ' -->' : '') + '\r\nOld checklist',
     };
     assert.equal(await reconcile(tracker, data), 'updated');
     assert.equal(tracker.issue.number, 17);
     assert.equal(tracker.issue.state, state);
-    assert.match(tracker.issue.body!, /<!-- layout:v2:[a-f0-9]{64} -->/);
+    assert.match(tracker.issue.body!, /<!-- layout:v3:[a-f0-9]{64} -->/);
     assert.equal(await reconcile(tracker, data), 'unchanged');
     assert.deepEqual(tracker.events, ['edit']);
   }
@@ -119,7 +164,7 @@ test('source word changes refresh the table without changing the finding set or 
   assert.equal(renderIssue(first).digest, renderIssue(second!).digest);
   assert.equal(await reconcile(tracker, second!), 'updated');
   assert.equal(tracker.issue!.state, 'closed');
-  assert.match(tracker.issue!.body!, /\| <code>articles<\/code> \| 1 \| 1 \| 13 \|/);
+  assert.ok(tracker.issue!.body!.includes('8 source words in missing translations.'));
   assert.equal(await reconcile(tracker, second!), 'unchanged');
   assert.deepEqual(tracker.events, ['reserve', 'create', 'edit']);
 });
@@ -252,7 +297,8 @@ test('issue body caps GitHub payloads and escapes source-controlled text', async
   assert.match(output.body, /additional finding/);
   assert.match(output.body, /file%20%281%29\.md\?plain=1#L1/);
   assert.doesNotMatch(output.body, /@someone|\[bait\]|<!-- findings:bad/);
-  assert.match(output.body, /\| \*\*Total\*\* \| \*\*0\*\* \| \*\*1,000\*\* \| \*\*0\*\* \|/);
+  assert.ok(output.body.includes('Updates requiring review (1,000)'));
+  assert.ok(output.body.endsWith('</details>\n'));
 });
 
 test('a successful issue POST must retain its ownership label', async () => {

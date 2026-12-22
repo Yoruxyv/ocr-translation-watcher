@@ -1,9 +1,25 @@
+import type { Coverage } from './detect.js';
 import type { Surface } from './model.js';
 
 export const ocrSurfaces = [
   'website-ui', 'website-docs', 'website-blog', 'readme', 'contributing', 'shared-ide',
   'vscode-nls', 'vscode-readme', 'idea-host', 'idea-bundle', 'idea-readme', 'codex-guide',
 ] as const;
+
+const surfaceLabels: Readonly<Record<string, string>> = {
+  'website-ui': 'Website UI', 'website-docs': 'Documentation', 'website-blog': 'Blog',
+  readme: 'README', contributing: 'CONTRIBUTING',
+};
+
+export function describeCoverage(coverage: Coverage[], surfaces: Surface[]) {
+  if (surfaces.some(s => s.kind === 'documents' && s.spec.registry && s.spec.surface === 'website-docs')
+    && !coverage.some(item => item.surface === 'website-blog')) {
+    coverage.push({ surface: 'website-blog', kind: 'excluded' });
+  }
+  for (const item of coverage) {
+    if (Object.hasOwn(surfaceLabels, item.surface)) item.label = surfaceLabels[item.surface];
+  }
+}
 
 const variants: Record<string, string> = {
   zh: 'zh-CN', ja: 'ja-JP', ko: 'ko-KR', ru: 'ru-RU', tr: 'tr-TR',
