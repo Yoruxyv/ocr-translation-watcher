@@ -2,27 +2,31 @@
 
 Deterministic translation maintenance for [alibaba/open-code-review](https://github.com/alibaba/open-code-review). Scan a public upstream Git branch, compare it with a reviewed baseline, and optionally keep one persistent GitHub issue per target language in a separate tracker repository.
 
-The default configuration tracks Indonesian website UI, docs, blog, README, and CONTRIBUTING. Indonesian IDE surfaces are available as opt-in settings. See the [upstream coverage audit](docs/upstream-coverage.md) for the paths and locales verified on `main`.
+The default configuration tracks Indonesian website UI, documentation, README, and CONTRIBUTING. Blog and IDE monitoring are opt-in for Indonesian. See the [upstream coverage audit](docs/upstream-coverage.md) for paths and locales.
 
 ## Example tracking issue
 
-This example shows the summary from the Indonesian coverage audit and one row from the website docs table.
+> ## 🇮🇩 Indonesian translation status
+>
+> ✅ **No new keys or documents to translate.**
+>
+> ### Translation overview
+>
+> | Category | Coverage | Review items |
+> | --- | --- | ---: |
+> | Website UI | ✅ No missing keys | 0 |
+> | Documentation | ✅ 21/21 articles present | 21 |
+> | README | ✅ Translation available | 1 |
+> | CONTRIBUTING | ✅ Translation available | 0 |
+> | Blog | ⏭️ Excluded | — |
+>
+> ### ⚠️ Updates requiring review (22)
+>
+> Check the existing translations against the English source. One document can have several review items.
 
-> **Translation maintenance · id**
->
-> | Surface | Confirmed | Review | Source words |
-> | --- | ---: | ---: | ---: |
-> | website-blog | 2 | 0 | 4,013 |
-> | website-docs | 21 | 0 | 28,545 |
-> | **Total** | **23** | **0** | **32,558** |
->
-> ### website-docs
->
-> | Status | Finding | Source | Target |
-> | --- | --- | --- | --- |
-> | Confirmed | Translate the missing document `quickstart.md` | [Current](https://github.com/alibaba/open-code-review/blob/9cb5ae13aa2a842e0f03e5638e5ac2f00df56931/pages/src/content/docs/en/quickstart.md?plain=1#L1) | `pages/src/content/docs/id/quickstart.md` |
+This example reflects [the upstream snapshot](https://github.com/alibaba/open-code-review/commit/d4b858c78fa412b1937cb9d7d9de687cf62352b3). Coverage tells you whether localized files and keys exist. A review item asks you to check a change or a possible Markdown mismatch. Open **View affected items and suggested actions** in the issue for source links, target paths, excerpts and review fingerprints.
 
-The word total counts each affected English document or dictionary string once per surface. Markdown counts exclude frontmatter and code. **Confirmed** findings include missing translations, and **Review** rows carry a fingerprint you can acknowledge after checking the translation. If a translated article exists and the site still falls back to English, a registration finding tells you where to wire it up.
+When translations are missing, the headline counts only the missing keys and documents and their source words. Markdown word counts skip frontmatter and fenced code. A separate warning flags fixes such as incorrect placeholders or missing article registrations. To monitor the blog, add `website-blog` to the locale’s `surfaces` list.
 
 ## Quick start
 
@@ -79,7 +83,7 @@ The workflow uses its built-in token with `contents: read` for checkout and `iss
 
 ### Issue lifecycle and recovery
 
-On the first actionable scan, the watcher obtains the locale's unique GitHub label before sending the single issue-create request. A concurrent run can attach findings to an existing owned issue or lose the reservation. It cannot send a second creation request. A repository-wide Actions concurrency group serializes scans and updates, and closed issues are included in the lookup. Once an issue uses the current layout, unchanged findings and word totals cause zero writes, including after a manual state change. A layout upgrade or a change in word totals refreshes the issue body and preserves its state when the findings match. A changed finding set replaces the generated tables. A clean scan closes the issue, and later drift reopens it. The watcher has no comment operation. [GitHub workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) · [GitHub issue and label endpoints](https://docs.github.com/en/rest/issues/labels#create-a-label)
+On the first actionable scan, the watcher obtains the locale's unique GitHub label before sending the single issue-create request. A concurrent run can attach findings to an existing owned issue or lose the reservation. It cannot send a second creation request. A repository-wide Actions concurrency group serializes scans and updates, and closed issues are included in the lookup. Once an issue uses the current layout, unchanged findings and coverage summaries cause zero writes, including after a manual state change. A layout upgrade or a change in the displayed coverage or missing word count refreshes the issue body and preserves its state when the findings match. A changed finding set replaces the generated tables. A clean scan closes the issue, and later drift reopens it. The watcher has no comment operation. [GitHub workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) · [GitHub issue and label endpoints](https://docs.github.com/en/rest/issues/labels#create-a-label)
 
 The creation reservation stays in place after a timeout or cancellation. If the subsequent run finds the issue, it resumes normally. If the label exists and the issue cannot be found, the reservation blocks any second creation attempt. Pause apply mode, confirm all runs have stopped, and inspect open and closed issues. Restore missing ownership metadata on an existing issue. Delete the reserved label only after establishing that no create request produced an issue. Multiple identity matches require manual reconciliation. A reservation failure is reported for that locale and the workflow can still reconcile the other locales from the completed scan.
 
@@ -91,7 +95,7 @@ The creation reservation stays in place after a timeout or cancellation. If the 
 | `src/ocr.ts`, `src/registry.ts` | Map OCR paths and validate its website article maps, directory entries, and loaders. |
 | `src/parsers.ts`, `src/markdown.ts`, `src/detect.ts` | Parse localization resources, compare entries and sections, and compute stable finding fingerprints. |
 | `src/config.ts`, `src/scan.ts`, `src/cli.ts` | Validate configuration, finish the full scan before any GitHub mutations, and expose reports and apply mode. |
-| `src/issues.ts` | Render bounded issue tables with word totals, commit links, and excerpts, handle persistent issue identity, and reconcile on material changes. |
+| `src/issues.ts` | Render coverage, review counts, and collapsible finding tables with commit links and excerpts, handle persistent issue identity, and reconcile on material changes. |
 
 A fetch, incomplete snapshot, unsupported source syntax, or failed required-file read aborts the scan before issue reconciliation. Scans are stateless apart from the checked-in baseline and acknowledgment configuration. GitHub itself holds issue identity and the initial creation reservation.
 

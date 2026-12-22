@@ -1,5 +1,6 @@
-import { addedArticles, detect } from './detect.js';
+import { addedArticles, inspect } from './detect.js';
 import { fetchSnapshots } from './git.js';
+import { describeCoverage } from './ocr.js';
 import { countMarkdownWords, countWords } from './markdown.js';
 import { required } from './model.js';
 import type { Finding } from './model.js';
@@ -20,9 +21,13 @@ export async function scan(config: Config, local?: { path: string; ref?: string 
     }
     return { ...item, sourceWords: count };
   }
-  return config.locales.map(locale => ({
-    upstream: config.upstream.repo, base: base.commit, head: head.commit, locale: locale.id,
-    newArticles: addedArticles(base, head, locale.surfaces, locale.exclude),
-    findings: detect(base, head, locale.surfaces, locale.exclude, locale.acknowledged).map(withSourceWords),
-  }));
+  return config.locales.map(locale => {
+    const { findings, coverage } = inspect(base, head, locale.surfaces, locale.exclude, locale.acknowledged);
+    describeCoverage(coverage, locale.surfaces);
+    return {
+      upstream: config.upstream.repo, base: base.commit, head: head.commit, locale: locale.id, coverage,
+      newArticles: addedArticles(base, head, locale.surfaces, locale.exclude),
+      findings: findings.map(withSourceWords),
+    };
+  });
 }
