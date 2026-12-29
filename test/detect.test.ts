@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseConfig } from '../src/config.js';
-import { addedArticles, detect } from '../src/detect.js';
+import { addedArticles, detect, includesPath } from '../src/detect.js';
 import { countMarkdownWords, readMarkdown } from '../src/markdown.js';
 import { ocrSurface, ocrSurfaces } from '../src/ocr.js';
 import { parseDictionary } from '../src/parsers.js';
@@ -182,6 +182,36 @@ test('website article registrations are checked independently from files', () =>
   assert.deepEqual(run(fixed), []);
   const invalid = snapshot('3', { ...files, [root + 'index.ts']: files[root + 'index.ts']!.replace('["start"]', '["other"]') });
   assert.throws(() => run(invalid), /listings disagree/);
+});
+
+test('docs use imported navigation with named pages, children and partial locales', () => {
+  const surface = ocrSurface('website-docs', 'id');
+  const root = 'pages/src/content/docs/';
+  const index = 'import { docOrder } from "./navigation"; const availableTranslations = { en: docOrder, id: docOrder };'
+    + 'const languageLoaders = { id: () => import("./id") };';
+  const navigation = 'const start = { slug: "start" }; export const docGroups = [{ items: [start,'
+    + '{ slug: "guide", children: [{ slug: "child" }] }] }];'
+    + 'export const docOrder = docGroups.flatMap(pagesIn).map(page => page.slug);';
+  const files: Record<string, string> = {};
+  for (const lang of ['en', 'id']) {
+    const slugs = ['start', 'guide', 'child'];
+    for (const slug of slugs) files[root + lang + '/' + slug + '.md'] = '# ' + slug;
+    files[root + lang + '.ts'] = slugs.map(slug => 'import ' + slug + ' from "./' + lang + '/' + slug + '.md";').join('')
+      + 'const ' + lang + 'Docs = { start, guide, child };';
+  }
+  function run(nav = navigation, directory = index) {
+    const data = snapshot('1', { ...files, [root + 'index.ts']: directory, [root + 'navigation.ts']: nav });
+    return detect(data, data, [surface], [], new Set());
+  }
+  assert.deepEqual(run(), []);
+  assert.ok(includesPath([surface], root + 'navigation.ts'));
+  const partial = run(navigation, index.replace('id: docOrder', 'id: ["start", "guide"]'));
+  assert.deepEqual(partial.map(item => [item.kind, item.subject]), [['missing-registration', 'child']]);
+  assert.throws(() => run(navigation.replace('"child"', '"other"')), /listings disagree/);
+  assert.throws(() => run(navigation.replace('"child"', 'getSlug()')), /slug/);
+  assert.throws(() => run(navigation.replace('"child"', '"guide"')), /duplicate navigation slug/);
+  assert.throws(() => run(navigation, index.replace('./navigation', './other')), /documentation order/);
+  assert.throws(() => run(''), /navigation/);
 });
 
 test('blog activation and standalone Codex guide changes are observable', () => {

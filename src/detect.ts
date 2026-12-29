@@ -16,7 +16,7 @@ export function includesPath(surfaces: readonly Surface[], path: string): boolea
     if (surface.kind === 'dictionary') return false;
     const { registry, tree } = surface.spec;
     return (tree && (markdownIn(path, spec.source) || markdownIn(path, spec.target)))
-      || path === registry?.source || path === registry?.target || path === registry?.directory;
+      || path === registry?.source || path === registry?.target || path === registry?.directory || path === registry?.navigation;
   });
 }
 
