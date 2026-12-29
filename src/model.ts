@@ -19,6 +19,7 @@ export type Documents = Pair & {
     sourceSelector: string;
     targetSelector: string;
     directory?: string;
+    navigation?: string;
     locale: string;
   };
 };

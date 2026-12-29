@@ -47,7 +47,7 @@ export function ocrSurface(surface: string, locale: string, regional = variants[
       return { kind: 'documents', spec: {
         ...directory(docs), registry: {
           source: docs + 'en.ts', target: docs + locale + '.ts', sourceSelector: 'enDocs',
-          targetSelector: locale + 'Docs', directory: docs + 'index.ts', locale,
+          targetSelector: locale + 'Docs', directory: docs + 'index.ts', navigation: docs + 'navigation.ts', locale,
         },
       } };
     case 'website-blog':

@@ -30,6 +30,36 @@ function registrations(snapshot: Snapshot, path: string, selector: string, optio
   return result;
 }
 
+function navigationSlugs(snapshot: Snapshot, path: string): Set<string> {
+  const file = parseTypeScript(path, required(snapshot, path));
+  // Read the data behind OCR's docOrder without running upstream TypeScript.
+  const order = initializer(file, 'docOrder')?.getText(file).replace(/\s/g, '');
+  if (order !== 'docGroups.flatMap(pagesIn).map(page=>page.slug)') {
+    throw new Error('Unsupported documentation navigation: ' + path);
+  }
+  function elements(node: ts.Expression | undefined) {
+    if (!node || !ts.isArrayLiteralExpression(node)) throw new Error('Expected navigation array: ' + path);
+    return node.elements;
+  }
+  const slugs = new Set<string>();
+  function addPage(node: ts.Expression, child = false) {
+    const page = objectEntries(ts.isIdentifier(node) ? initializer(file, node.text) : node, path);
+    const slug = page.get('slug');
+    if (!slug || !ts.isStringLiteral(slug) || slugs.has(slug.text)) {
+      throw new Error('Invalid or duplicate navigation slug: ' + path);
+    }
+    slugs.add(slug.text);
+    if (page.has('children')) {
+      if (child) throw new Error('Unsupported nested navigation: ' + path);
+      for (const subpage of elements(page.get('children'))) addPage(subpage, true);
+    }
+  }
+  for (const group of elements(initializer(file, 'docGroups'))) {
+    for (const page of elements(objectEntries(group, path).get('items'))) addPage(page);
+  }
+  return slugs;
+}
+
 export function readRegistries(snapshot: Snapshot, spec: Documents) {
   const registry = spec.registry!;
   const source = registrations(snapshot, registry.source, registry.sourceSelector, false);
@@ -48,7 +78,16 @@ export function readRegistries(snapshot: Snapshot, spec: Documents) {
 
   const availability = objectEntries(initializer(file, 'availableTranslations'), path);
   const loaders = objectEntries(initializer(file, 'languageLoaders'), path);
-  const canonical = initializer(file, 'DOC_SLUG_ORDER');
+  const english = availability.get('en');
+  const orderName = english && ts.isIdentifier(english) && english.text === 'docOrder' ? 'docOrder' : 'DOC_SLUG_ORDER';
+  const navigation = registry.navigation;
+  const importsOrder = file.statements.some(statement => {
+    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly
+      || nameOf(statement.moduleSpecifier) !== './navigation') return false;
+    const bindings = statement.importClause?.namedBindings;
+    return bindings && ts.isNamedImports(bindings) && bindings.elements.some(binding =>
+      !binding.isTypeOnly && !binding.propertyName && binding.name.text === 'docOrder');
+  });
   function slugSet(node: ts.Expression | undefined): Set<string> {
     if (!node || !ts.isArrayLiteralExpression(node)) throw new Error('Expected literal article slug list: ' + path);
     return new Set(node.elements.map(element => {
@@ -56,12 +95,19 @@ export function readRegistries(snapshot: Snapshot, spec: Documents) {
       return element.text;
     }));
   }
-  const canonicalSlugs = slugSet(canonical);
+  let canonicalSlugs: Set<string>;
+  if (orderName === 'docOrder') {
+    if (!navigation || !importsOrder) throw new Error('Unsupported documentation order: ' + path);
+    canonicalSlugs = navigationSlugs(snapshot, navigation);
+  } else {
+    canonicalSlugs = slugSet(initializer(file, orderName));
+  }
   if (source.size !== canonicalSlugs.size || [...source.keys()].some(slug => !canonicalSlugs.has(slug))) {
     throw new Error('English article listings disagree: ' + path);
   }
   const active = availability.get(registry.locale);
-  const slugs = !active ? new Set<string>() : nameOf(active) === 'DOC_SLUG_ORDER' ? canonicalSlugs : slugSet(active);
+  const slugs = !active ? new Set<string>()
+    : ts.isIdentifier(active) && active.text === orderName ? canonicalSlugs : slugSet(active);
   const loader = loaders.get(registry.locale);
   const expectedImport = './' + registry.locale;
   const registered = loader !== undefined && ts.isArrowFunction(loader) && ts.isCallExpression(loader.body)
